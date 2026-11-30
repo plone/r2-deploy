@@ -1,0 +1,151 @@
+name: "Deploy to Cloudflare R2"
+description: >-
+  Upload a built static site (Sphinx HTML) to a Cloudflare R2 bucket with
+  rclone, with alias objects that stand in for nginx's try_files fallbacks.
+author: "Plone Foundation"
+branding:
+  icon: "upload-cloud"
+  color: "blue"
+
+inputs:
+  path:
+    description: "Directory of the built site, for example _build/html."
+    required: true
+  bucket:
+    description: "R2 bucket to deploy to, for example 6-docs-plone-org."
+    required: true
+  account-id:
+    description: "Cloudflare account id; builds the S3 endpoint."
+    required: true
+  access-key-id:
+    description: "Access key id of an R2 API token that can read and write the bucket."
+    required: true
+  secret-access-key:
+    description: "Secret access key of that token."
+    required: true
+  normalize:
+    description: >-
+      Upload alias objects so that /x and /x/ find x/index.html or x.html,
+      as nginx's try_files did.
+    required: false
+    default: "true"
+  stubs:
+    description: >-
+      JSON object mapping old paths to the URLs they moved to, for example
+      {"views/old.html": "/develop/new.html"}. Each becomes a small redirect
+      page. Needs normalize.
+    required: false
+    default: ""
+  excludes:
+    description: >-
+      rclone filter patterns, one per line, relative to path. Matching files
+      are neither uploaded nor deleted.
+    required: false
+    default: ""
+  dry-run:
+    description: "Run rclone with --dry-run: list what would change, change nothing."
+    required: false
+    default: "false"
+
+outputs:
+  files:
+    description: "Files in the build (when normalize is on)."
+    value: ${{ steps.report.outputs.files }}
+  html-aliases:
+    description: "Extensionless alias objects."
+    value: ${{ steps.report.outputs.html-aliases }}
+  index-aliases:
+    description: "x/index.html alias objects."
+    value: ${{ steps.report.outputs.index-aliases }}
+  stubs:
+    description: "Redirect pages."
+    value: ${{ steps.report.outputs.stubs }}
+  bytes:
+    description: "Bytes transferred."
+    value: ${{ steps.report.outputs.bytes }}
+  transfers:
+    description: "Files transferred."
+    value: ${{ steps.report.outputs.transfers }}
+  deletes:
+    description: "Files deleted from the bucket."
+    value: ${{ steps.report.outputs.deletes }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Check the inputs
+      id: inputs
+      shell: bash
+      env:
+        INPUT_PATH: ${{ inputs.path }}
+        INPUT_BUCKET: ${{ inputs.bucket }}
+        INPUT_ACCOUNT_ID: ${{ inputs.account-id }}
+        INPUT_NORMALIZE: ${{ inputs.normalize }}
+        INPUT_STUBS: ${{ inputs.stubs }}
+        INPUT_EXCLUDES: ${{ inputs.excludes }}
+        INPUT_DRY_RUN: ${{ inputs.dry-run }}
+      run: |
+        set -euo pipefail
+        fail() { echo "::error::$1" >&2; exit 1; }
+        [ -d "$INPUT_PATH" ] || fail "path '$INPUT_PATH' is not a directory"
+        [[ "$INPUT_BUCKET" =~ ^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$ ]] \
+          || fail "bucket '$INPUT_BUCKET' is not a valid R2 bucket name"
+        [[ "$INPUT_ACCOUNT_ID" =~ ^[0-9a-f]{32}$ ]] \
+          || fail "account-id is not a Cloudflare account id (32 hex digits)"
+        [[ "$INPUT_NORMALIZE" =~ ^(true|false)$ ]] || fail "normalize must be true or false"
+        [[ "$INPUT_DRY_RUN" =~ ^(true|false)$ ]] || fail "dry-run must be true or false"
+        work="$(mktemp -d "${RUNNER_TEMP:-/tmp}/r2-deploy.XXXXXXXX")"
+        echo "work=$work" >>"$GITHUB_OUTPUT"
+        printf '%s\n' "$INPUT_EXCLUDES" | sed '/^[[:space:]]*$/d' >"$work/exclude-from.txt"
+        if [ -n "$INPUT_STUBS" ]; then
+          [ "$INPUT_NORMALIZE" = "true" ] || fail "stubs need normalize: true"
+          printf '%s' "$INPUT_STUBS" >"$work/stubs.json"
+          python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); sys.exit(not (isinstance(d, dict) and all(isinstance(v, str) for v in d.values())))' \
+            "$work/stubs.json" 2>/dev/null \
+            || fail "stubs is not a JSON object of path to URL"
+        else
+          echo '{}' >"$work/stubs.json"
+        fi
+
+    - name: Install rclone
+      shell: bash
+      env:
+        WORK: ${{ steps.inputs.outputs.work }}
+      run: python3 "$GITHUB_ACTION_PATH/src/install_rclone.py" "$WORK/bin"
+
+    - name: Build the alias objects
+      if: inputs.normalize == 'true'
+      shell: bash
+      env:
+        INPUT_PATH: ${{ inputs.path }}
+        WORK: ${{ steps.inputs.outputs.work }}
+      run: |
+        set -euo pipefail
+        python3 "$GITHUB_ACTION_PATH/src/normalize.py" "$INPUT_PATH" "$WORK/norm" "$WORK/stubs.json" \
+          | tee "$WORK/normalize.log"
+
+    - name: Sync to R2
+      shell: bash
+      env:
+        RCLONE: ${{ steps.inputs.outputs.work }}/bin/rclone
+        R2_PATH: ${{ inputs.path }}
+        R2_BUCKET: ${{ inputs.bucket }}
+        R2_ACCOUNT_ID: ${{ inputs.account-id }}
+        R2_ACCESS_KEY_ID: ${{ inputs.access-key-id }}
+        R2_SECRET_ACCESS_KEY: ${{ inputs.secret-access-key }}
+        R2_WORK: ${{ steps.inputs.outputs.work }}
+        R2_DRY_RUN: ${{ inputs.dry-run }}
+      run: python3 "$GITHUB_ACTION_PATH/src/sync.py"
+
+    - name: Report
+      id: report
+      if: always() && steps.inputs.outcome == 'success'
+      shell: bash
+      env:
+        INPUT_BUCKET: ${{ inputs.bucket }}
+        INPUT_DRY_RUN: ${{ inputs.dry-run }}
+        WORK: ${{ steps.inputs.outputs.work }}
+      run: |
+        python3 "$GITHUB_ACTION_PATH/src/report.py" \
+          "$WORK/normalize.log" "$WORK/stats.jsonl" "$INPUT_BUCKET" "$INPUT_DRY_RUN"
+        rm -rf -- "$WORK"

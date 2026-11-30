@@ -1,0 +1,66 @@
+# Dependabot cannot follow the rclone download that src/install_rclone.py
+# pins, so this workflow does: once a week it moves the pin to rclone's latest
+# release (or to the version given by hand), checks the new download, runs the
+# tests and opens a pull request.
+name: Update rclone
+
+on:
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "rclone release, for example v1.76.0 (default: the latest)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+
+      - name: Move the pin
+        id: pin
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: python3 scripts/update_rclone.py ${VERSION:+"$VERSION"}
+
+      # Pull requests opened with the workflow's token do not start other
+      # workflows, so the checks run here, before the pull request is opened.
+      - name: Install the new rclone and test
+        if: steps.pin.outputs.changed == 'true'
+        run: |
+          python3 src/install_rclone.py "$RUNNER_TEMP/bin"
+          echo "$RUNNER_TEMP/bin" >>"$GITHUB_PATH"
+          make install
+          make test
+
+      - name: Open a pull request
+        if: steps.pin.outputs.changed == 'true'
+        uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8.1.3
+        with:
+          branch: update-rclone
+          delete-branch: true
+          add-paths: src/install_rclone.py
+          commit-message: "Update rclone to ${{ steps.pin.outputs.version }}"
+          title: "Update rclone to ${{ steps.pin.outputs.version }}"
+          labels: dependencies
+          body: |
+            Moves the rclone pin from ${{ steps.pin.outputs.previous }} to ${{ steps.pin.outputs.version }}.
+
+            The checksums come from rclone's SHA256SUMS and match the digests GitHub records for the release assets. The new download was installed and the tests passed in the workflow run that opened this pull request.
+
+            Release notes: https://rclone.org/changelog/
+
+            Before merging, close and reopen this pull request so that the Test workflow runs on it.

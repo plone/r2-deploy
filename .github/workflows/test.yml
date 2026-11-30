@@ -1,0 +1,118 @@
+name: Test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - run: make install
+      - run: make lint
+
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      # The pinned rclone, installed as the action installs it, for the sync tests.
+      - name: Install rclone
+        run: |
+          python3 src/install_rclone.py "$RUNNER_TEMP/bin"
+          echo "$RUNNER_TEMP/bin" >>"$GITHUB_PATH"
+      - run: make install
+      - run: make test
+
+  # The action itself against a real R2 bucket. Runs when the repository has
+  # the R2_TEST_* settings (see the README), and not for pull requests from
+  # forks, which get no secrets.
+  end-to-end:
+    needs: test
+    if: >-
+      vars.R2_TEST_BUCKET != '' &&
+      (github.event_name != 'pull_request' ||
+       github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    environment: test
+    concurrency:
+      group: r2-${{ vars.R2_TEST_BUCKET }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # A small site, with one page named after the run: each run uploads it
+      # and deletes the previous run's.
+      - name: Build a test site
+        env:
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          mkdir -p site/develop site/_static
+          echo '<p>home</p>' >site/index.html
+          echo '<p>about</p>' >site/about.html
+          echo '<p>develop</p>' >site/develop/index.html
+          echo 'body {}' >site/_static/basic.css
+          echo "<p>run $RUN_ID</p>" >"site/run-$RUN_ID.html"
+
+      - name: Deploy
+        id: deploy
+        # The action as checked out above, at the commit under test.
+        uses: ./ # zizmor: ignore[self-repository]
+        with:
+          path: site
+          bucket: ${{ vars.R2_TEST_BUCKET }}
+          account-id: ${{ vars.R2_ACCOUNT_ID }}
+          access-key-id: ${{ secrets.R2_TEST_ACCESS_KEY_ID }}
+          secret-access-key: ${{ secrets.R2_TEST_SECRET_ACCESS_KEY }}
+          stubs: '{"old/page.html": "/develop/"}'
+
+      - name: Check the bucket
+        env:
+          RUN_ID: ${{ github.run_id }}
+          TRANSFERS: ${{ steps.deploy.outputs.transfers }}
+          HTML_ALIASES: ${{ steps.deploy.outputs.html-aliases }}
+          RCLONE_CONFIG: /dev/null
+          RCLONE_CONFIG_R2_TYPE: s3
+          RCLONE_CONFIG_R2_PROVIDER: Cloudflare
+          RCLONE_CONFIG_R2_ENDPOINT: https://${{ vars.R2_ACCOUNT_ID }}.r2.cloudflarestorage.com
+          RCLONE_CONFIG_R2_ACCESS_KEY_ID: ${{ secrets.R2_TEST_ACCESS_KEY_ID }}
+          RCLONE_CONFIG_R2_SECRET_ACCESS_KEY: ${{ secrets.R2_TEST_SECRET_ACCESS_KEY }}
+          BUCKET: ${{ vars.R2_TEST_BUCKET }}
+        run: |
+          set -euo pipefail
+          test "$TRANSFERS" -ge 1
+          test "$HTML_ALIASES" -ge 3
+          python3 src/install_rclone.py "$RUNNER_TEMP/bin"
+          rclone="$RUNNER_TEMP/bin/rclone"
+          "$rclone" lsf -R --files-only "r2:$BUCKET" | sort >keys.txt
+          cat keys.txt
+          for key in index.html about.html about about/index.html develop \
+            develop/index.html old/page.html "run-$RUN_ID.html"; do
+            grep -qxF "$key" keys.txt || { echo "::error::missing $key"; exit 1; }
+          done
+          # The previous run's page is gone: one run-<id>.html, with its aliases
+          # run-<id> and run-<id>/index.html.
+          test "$(grep -cxE 'run-[0-9]+\.html' keys.txt)" -eq 1
+          test "$(grep -cE '^run-' keys.txt)" -eq 3
+          for key in about develop; do
+            type="$("$rclone" lsjson --stat "r2:$BUCKET/$key" | python3 -c 'import json, sys; print(json.load(sys.stdin)["MimeType"])')"
+            echo "$key: $type"
+            test "$type" = "text/html; charset=utf-8"
+          done

@@ -1,0 +1,38 @@
+[project]
+name = "r2-deploy"
+version = "0"
+description = "Development environment for the r2-deploy GitHub Action (not a package)."
+readme = "README.md"
+# The scripts run with the runner's python3 and use the standard library only.
+requires-python = ">=3.10"
+dependencies = []
+
+[dependency-groups]
+dev = [
+    "boto3>=1.44.15",
+    "moto[server]>=5",
+    "pytest>=8",
+    "ruff>=0.8",
+]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src", "scripts"]
+addopts = "-ra --strict-markers"
+
+[tool.mypy]
+mypy_path = "src:scripts:tests"
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B"]
+
+[tool.ruff.lint.per-file-ignores]
+# Kept in step with another copy of the script, written for Python 3.6.
+"src/normalize.py" = ["UP031"]
