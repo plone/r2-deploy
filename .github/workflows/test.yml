@@ -107,7 +107,10 @@ jobs:
             develop/index.html old/page.html "run-$RUN_ID.html"; do
             grep -qxF "$key" keys.txt || { echo "::error::missing $key"; exit 1; }
           done
-          test "$(grep -c '^run-' keys.txt)" -eq 1
+          # The previous run's page is gone: one run-<id>.html, with its aliases
+          # run-<id> and run-<id>/index.html.
+          test "$(grep -cxE 'run-[0-9]+\.html' keys.txt)" -eq 1
+          test "$(grep -cE '^run-' keys.txt)" -eq 3
           for key in about develop; do
             type="$("$rclone" lsjson --stat "r2:$BUCKET/$key" | python3 -c 'import json, sys; print(json.load(sys.stdin)["MimeType"])')"
             echo "$key: $type"
