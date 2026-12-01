@@ -1,7 +1,7 @@
 name: "Deploy to Cloudflare R2"
 description: >-
-  Upload a built static site (Sphinx HTML) to a Cloudflare R2 bucket with
-  rclone, with alias objects that stand in for nginx's try_files fallbacks.
+  Deploy a built static site to a Cloudflare R2 bucket with rclone, adding
+  alias objects for nginx-style URL fallbacks.
 author: "Plone Foundation"
 branding:
   icon: "upload-cloud"

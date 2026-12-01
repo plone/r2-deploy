@@ -1572,6 +1572,7 @@ dev = [
     { name = "boto3" },
     { name = "moto", extra = ["server"] },
     { name = "pytest" },
+    { name = "pyyaml" },
     { name = "ruff" },
 ]
 
@@ -1582,6 +1583,7 @@ dev = [
     { name = "boto3", specifier = ">=1.44.15" },
     { name = "moto", extras = ["server"], specifier = ">=5" },
     { name = "pytest", specifier = ">=8" },
+    { name = "pyyaml", specifier = ">=6" },
     { name = "ruff", specifier = ">=0.8" },
 ]
 
