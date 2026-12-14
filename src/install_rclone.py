@@ -20,10 +20,10 @@ import time
 import urllib.request
 import zipfile
 
-VERSION = "v1.75.2"
+VERSION = "v1.76.1"
 SHA256 = {
-    "linux-amd64": "349ac8fba6ff65d6247043f1750cdcb518ec5d500ef91463a10d37c0ccdf3702",
-    "linux-arm64": "7e1e8d69654941b7b7df84ee74c5f7fb09cce7d5496947fb7bf16b55ff427d10",
+    "linux-amd64": "76e009a1d5d9325eeec3f9e0f6140c48f7b06a8cc66cec4d8ce8f1024ffa6c31",
+    "linux-arm64": "3eef4b7ed3f71f9d8c37ab63939caafb35f61441819bb91c53b4ce5c1181c698",
 }
 URL = "https://downloads.rclone.org/{version}/rclone-{version}-{platform}.zip"
 ARCHES = {
